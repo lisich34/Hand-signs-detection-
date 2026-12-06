@@ -62,8 +62,8 @@ which keeps the demo fast, explainable and easy to extend.
 ### Install
 
 ```bash
-git clone https://github.com/<your-user>/gesturecam.git
-cd gesturecam
+git clone https://github.com/lisich34/Hand-signs-detection-.git
+cd Hand-signs-detection-
 
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
