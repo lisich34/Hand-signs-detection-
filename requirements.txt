@@ -1,0 +1,6 @@
+# GestureCam runtime dependencies
+# Tested with: Python 3.11, OpenCV 4.11, MediaPipe 0.10.35, NumPy 1.26
+
+mediapipe==0.10.35
+opencv-python>=4.8,<5
+numpy>=1.26,<2
