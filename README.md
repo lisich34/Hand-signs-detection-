@@ -196,8 +196,9 @@ preset in `synthetic.py` so the new sign is covered by the tests (see
 
 > **Naruto disclaimer** — canon hand seals use *two interlocked hands*, which a
 > 21-landmark single-hand model cannot track through the occlusion. Serpent,
-> bird, horse and rat here are distinct **solo** one-handed interpretations
-> chosen to be easy to hold in front of a webcam.
+> bird, horse and rat in `main.py` are distinct **solo** one-handed
+> interpretations chosen to be easy to hold in front of a webcam. For the real
+> two-handed seals, use [`main3.py`](#-real-two-hand-seals--regular-signs-v3).
 
 ![Solo serpent seal](docs/preview_serpent.png)
 
@@ -213,23 +214,137 @@ which then:
 
 ---
 
+## 🌀 Real two-hand seals + regular signs (v3)
+
+```bash
+python main3.py                # seals and regular signs together
+python main3.py --mode seals   # only two-hand seals
+python main3.py --mode signs   # only hello, OK and middle finger
+python main3.py --list         # show everything it knows
+```
+
+Press `T` while it runs to switch mode, `K` to turn [key presses](#press-keys-with-your-hands) off and on. A 4 MB model is downloaded on first run.
+
+`main3.py` recognizes the canon, two-handed seals: **rat, ox, tiger, hare,
+dragon, serpent, horse, ram, monkey, bird, dog, boar**, plus the clap and
+mizunoe. There is nothing to record or train, and it needs no GPU.
+
+**How it works.** When hands interlock, most finger joints are hidden, so finger
+tracking fails: on 1,200 webcam photos of real seals, MediaPipe found both hands
+in only 14 %. v3 does not track fingers. A small object detector (YOLOX-Nano)
+treats the two clasped hands as *one object* and names it. Because the detector
+misreads hands that are very close to the camera, each frame is first searched
+for a seal and then looked at again with the seal rescaled to a size the
+detector handles well.
+
+**How well it works.** Measured per photo, without smoothing, on
+[a webcam set](https://github.com/lucasfernandoprojects/hand-sign-detection)
+that is not among the model's listed training sources:
+
+| | Correct | No answer | Wrong seal |
+| :--- | ---: | ---: | ---: |
+| All 12 seals (1,200 photos) | 89 % | 11 % | 0.2 % |
+| The ten seals other than rat and serpent | 98 % | 1 % | 0.3 % |
+| Serpent | 48 % | 52 % | 0 % |
+| Rat | 35 % | 65 % | 0 % |
+
+That set shows one person in one room, and the zoom level was tuned on it, so
+expect different numbers for your hands and lighting. If a seal is not picked
+up, keep both hands fully in frame, move back a little, or lower the threshold
+with `--confidence 0.35`. Seals are logged to
+`logs/seal3_events.csv`.
+
+**Seals and signs together.** Regular signs use the same finger rules as
+`main.py`. Those rules often mistake interlocked hands for "hello" or "OK", so a
+seal always wins: a hand that touches a possible seal is not read as a sign. The
+one-hand serpent, bird, horse and rat from `main.py` are left out here, because
+v3 reads the real ones. Signs are logged to `logs/gesture_events.csv`.
+
+### Press keys with your hands
+
+Every seal and sign in v3 can press a key or mouse button, on Windows and Linux.
+The first run creates `keys.ini` in the folder you start the app from. Open it in
+any text editor and fill in the signs you want:
+
+```ini
+[keys]
+ok = space
+hello = playpause
+tiger = ctrl+shift+m
+dragon = hold w
+```
+
+`ok = space` presses once each time you make the sign; `hold` keeps the key down
+until you stop. Changes apply as soon as you save. The file lists every key name
+and has two timing settings: raise `delay` if keys go off by accident.
+
+- Keys go to whichever window is active, so click your game or player after
+  starting GestureCam. `K` in the GestureCam window turns key presses off and on,
+  `E` opens `keys.ini`.
+- Letters mean the key in that *place* on a US keyboard, which is what games read.
+- **Windows:** a program running as administrator only accepts keys if GestureCam
+  runs as administrator too. Some anti-cheat systems block or penalize simulated
+  keys, so check the rules before using this in online games.
+- **Linux:** works on Wayland and X11 through `/dev/uinput`. If your user may not
+  use it, the app prints the one-time fix. Installing Steam usually sets it up.
+
+### Windows app
+
+`GestureCam-Setup.exe` installs v3 as a normal Windows 10/11 app (64-bit), without
+Python or an administrator password. Settings (`keys.ini`), logs and screenshots
+are kept in `C:\Users\<you>\GestureCam`; press `E` in the app to edit your keys.
+The installer is not signed, so Windows may warn about an unknown publisher:
+choose **More info > Run anyway**.
+
+To build it on Windows, run `main3.py` once so the models are downloaded, install
+[Inno Setup](https://jrsoftware.org/isinfo.php), then:
+
+```bat
+pip install pyinstaller msvc-runtime
+pyinstaller packaging/gesturecam.spec
+ISCC packaging\installer.iss
+```
+
+The result is `dist\GestureCam-Setup.exe`.
+
+The detector was trained by Kazuhito Takahashi for
+[NARUTO-HandSignDetection](https://github.com/Kazuhito00/NARUTO-HandSignDetection)
+(MIT licence).
+
+An earlier experiment with 3-D hand-pose estimation (MMPose InterNet) lives on
+the `feat/two-hand-mmpose` branch.
+
+---
+
 ## 📁 Project layout
 
 ```text
 gesturecam/
-├── main.py                  # CLI entry point + camera loop
+├── main.py                  # one-hand signs: CLI entry point + camera loop
+├── main3.py                 # seals + signs: CLI entry point + camera loop
 ├── gesturecam/
 │   ├── hand_tracker.py      # MediaPipe HandLandmarker wrapper (+ model download)
 │   ├── gestures.py          # geometry, classifier, temporal smoother
 │   ├── overlay.py           # skeleton, HUD, badges, toasts
 │   ├── event_log.py         # debounced console + CSV logging
 │   └── synthetic.py         # generated hands for tests / previews
+├── paircam/
+│   ├── detector.py          # whole-seal detector (+ model download)
+│   ├── seals.py             # the seals the detector knows
+│   ├── signs.py             # regular one-hand signs, blocked by seals
+│   ├── bindings.py          # keys.ini: which sign presses which key, and when
+│   ├── keyboard.py          # sends the key presses on Windows and Linux
+│   ├── hud.py               # seal box, ranking, badge
+│   └── events.py            # debounced console + CSV logging
 ├── tests/
-│   └── test_gestures.py     # 19 unit tests, no camera required
+│   ├── test_gestures.py     # one-hand pipeline, no camera required
+│   ├── test_keys.py         # key presses, nothing is really pressed
+│   └── test_paircam.py      # two-hand pipeline, no camera or model required
+├── packaging/               # Windows app: PyInstaller + Inno Setup recipes, icon
 ├── scripts/
 │   └── render_preview.py    # regenerates docs/preview.png
 ├── docs/                    # preview.png + preview_serpent.png
-├── models/                  # hand_landmarker.task (downloaded on first run)
+├── models/                  # downloaded on first run
 ├── requirements.txt
 └── README.md
 ```
@@ -266,7 +381,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```text
-Ran 19 tests in 0.01s
+Ran 50 tests in 2.14s
 
 OK
 ```
@@ -294,10 +409,12 @@ python scripts/render_preview.py
 
 ## 🗺️ Roadmap
 
-- [ ] True two-hand seals (interlocked serpent / bird / horse / rat)
+- [x] True two-hand seals (`main3.py`)
+- [ ] Better rat and serpent detection
 - [ ] More signs: thumbs up/down, peace, rock-on, heart
 - [ ] YAML/JSON file for custom `Sign` rules (no code edits)
-- [ ] Optional gesture-triggered actions (media keys, OBS, HTTP webhook)
+- [x] Signs press keys of your choice (`keys.ini`)
+- [ ] More gesture-triggered actions (OBS, HTTP webhook)
 - [ ] Web dashboard reading the CSV log
 
 ---

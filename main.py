@@ -50,22 +50,42 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 # Camera / helpers
 # --------------------------------------------------------------------------- #
 def open_camera(index: int, width: int, height: int) -> cv2.VideoCapture:
-    backends = [cv2.CAP_V4L2, cv2.CAP_ANY] if sys.platform.startswith("linux") else [cv2.CAP_ANY]
+    if sys.platform.startswith("linux"):
+        backends = [cv2.CAP_V4L2, cv2.CAP_ANY]
+    elif sys.platform == "win32":
+        backends = [cv2.CAP_DSHOW, cv2.CAP_ANY]  # the default one can take half a minute to open
+    else:
+        backends = [cv2.CAP_ANY]
     for backend in backends:
         capture = cv2.VideoCapture(index, backend)
         if capture.isOpened():
+            # Uncompressed 720p does not fit through USB 2 at 30 FPS; MJPG does.
+            # Cameras without MJPG ignore this and keep their default format.
+            capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
             capture.set(cv2.CAP_PROP_FPS, 30)
-            capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            # One buffer makes the driver skip every frame that arrives while we process.
+            capture.set(cv2.CAP_PROP_BUFFERSIZE, 2)
             ok, frame = capture.read()
             if ok and frame is not None:
                 return capture
             capture.release()
     raise RuntimeError(
         f"could not open camera {index}. Is it plugged in and not used by another app? "
-        "On Linux try --camera 1 and check /dev/video*."
+        + (
+            "Also check Windows Settings > Privacy > Camera: desktop apps must be allowed to use it."
+            if sys.platform == "win32"
+            else "On Linux try --camera 1 and check /dev/video*."
+        )
     )
+
+
+def make_console_safe() -> None:
+    """Windows may use a code page without emoji; print "?" instead of crashing."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
 
 
 def save_screenshot(frame) -> Path:
@@ -93,6 +113,7 @@ def print_banner(args: argparse.Namespace) -> None:
 # --------------------------------------------------------------------------- #
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
+    make_console_safe()
     print_banner(args)
 
     try:

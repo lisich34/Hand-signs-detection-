@@ -4,3 +4,6 @@
 mediapipe==0.10.35
 opencv-python>=4.8,<5
 numpy>=1.26,<2
+
+# v3 two-hand seal detector (main3.py)
+onnxruntime>=1.17
