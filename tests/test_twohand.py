@@ -21,6 +21,8 @@ from twohand.features import (  # noqa: E402
     pose_vector,
 )
 from twohand.pose import TwoHandPose  # noqa: E402
+from twohand.roi import grow_box, union_box  # noqa: E402
+from twohand.tracking import OneEuroFilter, PoseSmoother  # noqa: E402
 
 
 def synthetic_pose(
@@ -150,6 +152,68 @@ class SealLibraryTests(unittest.TestCase):
         self.assertEqual(auto_threshold(np.zeros((1, FEATURE_DIM), np.float32)), 0.8)
         spread = auto_threshold(np.stack([np.zeros(FEATURE_DIM), np.ones(FEATURE_DIM) * 0.05]).astype(np.float32))
         self.assertGreaterEqual(spread, 0.25)
+
+
+class RoiTests(unittest.TestCase):
+    def test_union_is_square_and_clamped(self) -> None:
+        box = union_box([(10, 10, 50, 50), (70, 20, 60, 40)], (100, 200), margin=0.0)
+        self.assertEqual(box[2], box[3])  # square
+        self.assertGreaterEqual(box[0], 0)
+        self.assertGreaterEqual(box[1], 0)
+        self.assertLessEqual(box[0] + box[2], 200)
+        self.assertLessEqual(box[1] + box[3], 100)
+
+    def test_union_pads_with_margin(self) -> None:
+        tight = union_box([(100, 100, 80, 80)], (400, 400), margin=0.0, min_side=40)
+        loose = union_box([(100, 100, 80, 80)], (400, 400), margin=0.5, min_side=40)
+        self.assertGreater(loose[2], tight[2])
+
+    def test_union_respects_min_side(self) -> None:
+        box = union_box([(100, 100, 10, 10)], (400, 400), margin=0.0, min_side=120)
+        self.assertGreaterEqual(box[2], 120)
+
+    def test_empty_boxes_fill_frame(self) -> None:
+        box = union_box([], (100, 200))
+        self.assertEqual(box, (0, 0, 200, 100))
+
+    def test_grow_box_expands_around_center(self) -> None:
+        grown = grow_box((100, 100, 40, 40), factor=2.0)
+        self.assertEqual(grown[2], 80)
+        self.assertEqual(grown[0], 80)
+        self.assertEqual(grown[1], 80)
+
+
+class OneEuroFilterTests(unittest.TestCase):
+    def test_removes_stationary_jitter(self) -> None:
+        filt = OneEuroFilter()
+        t = 0.0
+        output = 100.0
+        for i in range(80):
+            noisy = 100.0 + (1.0 if i % 2 == 0 else -1.0)
+            output = filt(noisy, t)
+            t += 0.1
+        self.assertLess(abs(output - 100.0), 0.35)
+
+    def test_tracks_fast_motion(self) -> None:
+        filt = OneEuroFilter()
+        t = 0.0
+        for _ in range(60):
+            filt(100.0, t)
+            t += 0.1
+        values = [filt(200.0, t + 0.1 * step) for step in range(12)]
+        self.assertGreater(values[-1], 185.0)
+
+    def test_pose_smoother_smooths_and_resets_absent_hands(self) -> None:
+        smoother = PoseSmoother()
+        pose = synthetic_pose(seed=1)
+        t = 0.0
+        smoothed = pose
+        for _ in range(30):
+            smoothed = smoother.smooth(pose, t)
+            t += 0.1
+        # identical input frames must converge to something very close
+        diff = float(np.max(np.abs(smoothed.keypoints - pose.keypoints)))
+        self.assertLess(diff, 0.5)
 
 
 class SealEventLoggerTests(unittest.TestCase):

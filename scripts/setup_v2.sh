@@ -22,7 +22,7 @@ if ! python -c "import torch" >/dev/null 2>&1; then
   pip install torch torchvision
 fi
 
-pip install mmengine xtcocotools munkres terminaltables json-tricks "numpy<2" "opencv-python>=4.8,<5"
+pip install mmengine xtcocotools munkres terminaltables json-tricks "numpy<2" "opencv-python>=4.8,<5" "mediapipe==0.10.35"
 pip install --no-deps "mmcv-lite==2.1.0" "mmpose==1.3.2"
 
 python - <<'PY'

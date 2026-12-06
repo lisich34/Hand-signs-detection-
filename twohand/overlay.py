@@ -128,7 +128,8 @@ def draw_hud(
     frame: np.ndarray,
     *,
     fps: float,
-    pose,
+    hand_count: int,
+    inference_ms: float = 0.0,
     raw_match=None,
     stable_seal: Optional[str] = None,
     stable_confidence: float = 0.0,
@@ -163,11 +164,10 @@ def draw_hud(
 
     # -- chips ------------------------------------------------------------
     chip_x, chip_y = x1, y2 + int(10 * scale)
-    hand_count = int(pose.present[0]) + int(pose.present[1])
     chips = (
         (f"HANDS {hand_count}/2", (150, 255, 190) if hand_count == 2 else TEXT_DIM),
         (f"SEALS {template_count}", TEXT),
-        (f"{pose.inference_ms:.0f} ms", TEXT_DIM),
+        (f"{inference_ms:.0f} ms", TEXT_DIM),
     )
     for value, colour in chips:
         tw, th = cv2.getTextSize(value, cv2.FONT_HERSHEY_DUPLEX, 0.38 * scale, 1)[0]

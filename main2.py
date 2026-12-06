@@ -35,8 +35,11 @@ from gesturecam.overlay import Toast
 from twohand import __version__, overlay
 from twohand.backend import DEFAULT_CHECKPOINT, InterNetBackend, default_roi, normalize_roi
 from twohand.capture import open_camera, save_screenshot
+from twohand.detect import HandDetector
 from twohand.events import SealEventLogger
 from twohand.features import SealLibrary, pose_vector
+from twohand.roi import grow_box, union_box
+from twohand.tracking import PoseSmoother
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -58,6 +61,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--threshold-scale", type=float, default=1.0, help="<1 stricter, >1 looser matching")
     parser.add_argument("--roi", type=_parse_roi, default=None, help="gesture zone as x,y,w,h (default: centred square)")
     parser.add_argument("--roi-size", type=float, default=0.70, help="centred gesture-zone side as a fraction of min(H, W)")
+    parser.add_argument("--roi-mode", choices=("auto", "center", "fixed"), default="auto",
+                        help="auto: MediaPipe finds the hands and crops to them; "
+                             "center: fixed central square; fixed: --roi")
+    parser.add_argument("--hand-detect-confidence", type=float, default=0.5, help="MediaPipe detection threshold")
     parser.add_argument("--min-hand-score", type=float, default=0.10, help="minimum mean joint confidence to trust a hand")
     parser.add_argument("--log-file", type=Path, default=Path("logs/seal_events.csv"))
     parser.add_argument("--no-log", action="store_true")
@@ -96,19 +103,52 @@ def _tick(state: SimpleNamespace) -> None:
     state.fps = instant if state.fps == 0.0 else 0.9 * state.fps + 0.1 * instant
 
 
-def _grab(capture, args, backend, state):
-    """Read, mirror, detect and featurize one frame."""
+def _grab(capture, args, backend, detector, pose_smoother, state):
+    """Read, mirror, detect hands, crop and run InterNet on one frame."""
     ok, frame = capture.read()
     if not ok or frame is None:
         return None
     if state.mirror:
         frame = cv2.flip(frame, 1)
 
-    roi = normalize_roi(args.roi or default_roi(frame, args.roi_size), frame.shape)
+    mode = args.roi_mode
+    boxes = detector.boxes(frame) if (mode == "auto" and detector is not None) else []
+    run_model = True
+
+    if mode == "auto":
+        if boxes:
+            roi = normalize_roi(union_box(boxes, frame.shape, margin=0.45), frame.shape)
+            # Smooth the crop itself a little so its edges don't jitter either.
+            if state.last_roi is not None:
+                roi = tuple(int(0.5 * new + 0.5 * old) for new, old in zip(roi, state.last_roi))
+            state.last_roi = roi
+            state.no_hand_frames = 0
+        elif state.last_roi is not None and state.no_hand_frames < 30:
+            # MediaPipe often loses interlocked hands for a few frames; keep
+            # tracking the last known hand region instead of giving up.
+            state.no_hand_frames += 1
+            roi = normalize_roi(grow_box(state.last_roi, 1.03), frame.shape)
+        else:
+            # No hands have been seen for a while: skip the heavy model so
+            # faces/backgrounds can never be mistaken for a seal.
+            roi = normalize_roi(default_roi(frame, args.roi_size), frame.shape)
+            state.last_roi = None
+            run_model = False
+    elif mode == "fixed" and args.roi is not None:
+        roi = normalize_roi(args.roi, frame.shape)
+    else:  # center
+        roi = normalize_roi(default_roi(frame, args.roi_size), frame.shape)
+
+    if not run_model:
+        _tick(state)
+        return frame, roi, None, None, boxes
+
     pose = backend.detect(frame, roi)
-    vector = pose_vector(pose)
+    if pose is not None:
+        pose = pose_smoother.smooth(pose, time.monotonic())
+    vector = pose_vector(pose) if pose is not None else None
     _tick(state)
-    return frame, roi, pose, vector
+    return frame, roi, pose, vector, boxes
 
 
 def _handle_keys(window, frame, state, logger) -> Optional[bool]:
@@ -134,7 +174,7 @@ def _handle_keys(window, frame, state, logger) -> Optional[bool]:
     return None
 
 
-def record_seal(capture, backend, library, logger, args, window, state) -> bool:
+def record_seal(capture, backend, detector, pose_smoother, library, logger, args, window, state) -> bool:
     """Capture ``--samples`` frames of one seal and store its template."""
     name = str(args.record).strip()
     if not name:
@@ -148,11 +188,11 @@ def record_seal(capture, backend, library, logger, args, window, state) -> bool:
     scale = 1.0
 
     while True:
-        grabbed = _grab(capture, args, backend, state)
+        grabbed = _grab(capture, args, backend, detector, pose_smoother, state)
         if grabbed is None:
             print("error: camera stream ended", file=sys.stderr)
             return False
-        frame, roi, pose, vector = grabbed
+        frame, roi, pose, vector, _boxes = grabbed
         scale = frame.shape[0] / 720.0
 
         remaining = countdown_end - time.monotonic()
@@ -163,17 +203,20 @@ def record_seal(capture, backend, library, logger, args, window, state) -> bool:
                 collected.append(vector)
             recording = dict(name=name, done=len(collected), total=args.samples, countdown=0)
 
-        overlay.draw_roi(frame, roi, scale, (150, 255, 190) if pose.both_hands else (90, 90, 255))
-        overlay.draw_pose(frame, pose, scale)
+        both = pose is not None and pose.both_hands
+        overlay.draw_roi(frame, roi, scale, (150, 255, 190) if both else (90, 90, 255))
+        if pose is not None:
+            overlay.draw_pose(frame, pose, scale)
         overlay.draw_hud(
             frame,
             fps=state.fps,
-            pose=pose,
+            hand_count=(int(pose.present[0]) + int(pose.present[1])) if pose is not None else 0,
+            inference_ms=pose.inference_ms if pose is not None else 0.0,
             template_count=len(library.names()),
             recording=recording,
             toast=toast,
         )
-        if not pose.both_hands:
+        if not both:
             overlay.text(
                 frame,
                 "SHOW BOTH HANDS",
@@ -202,23 +245,26 @@ def record_seal(capture, backend, library, logger, args, window, state) -> bool:
     return True
 
 
-def run_live(capture, backend, library, logger, smoother, args, window, state) -> bool:
+def run_live(capture, backend, detector, pose_smoother, library, logger, label_smoother, args, window, state) -> bool:
     toast = None
 
     while True:
-        grabbed = _grab(capture, args, backend, state)
+        grabbed = _grab(capture, args, backend, detector, pose_smoother, state)
         if grabbed is None:
             print("error: camera stream ended", file=sys.stderr)
             return False
-        frame, roi, pose, vector = grabbed
+        frame, roi, pose, vector, _boxes = grabbed
         scale = frame.shape[0] / 720.0
+
+        both = pose is not None and pose.both_hands
+        hand_count = (int(pose.present[0]) + int(pose.present[1])) if pose is not None else 0
 
         has_templates = bool(library.names())
         match = library.match(vector, args.threshold_scale) if (vector is not None and has_templates) else None
         ranking = library.rank(vector, args.threshold_scale) if (vector is not None and has_templates) else []
 
         result = GestureResult(match.name if match else UNKNOWN, match.confidence if match else 0.0)
-        smoothed = smoother.update("hands", result)
+        smoothed = label_smoother.update("hands", result)
         stable = smoothed.detected and smoothed.stable
 
         event = logger.update(smoothed.key if stable else None, smoothed.confidence)
@@ -229,12 +275,14 @@ def run_live(capture, backend, library, logger, smoother, args, window, state) -
                 time.monotonic() + 1.6,
             )
 
-        overlay.draw_roi(frame, roi, scale, (150, 255, 190) if pose.both_hands else (150, 150, 168))
-        overlay.draw_pose(frame, pose, scale)
+        overlay.draw_roi(frame, roi, scale, (150, 255, 190) if both else (150, 150, 168))
+        if pose is not None:
+            overlay.draw_pose(frame, pose, scale)
         overlay.draw_hud(
             frame,
             fps=state.fps,
-            pose=pose,
+            hand_count=hand_count,
+            inference_ms=pose.inference_ms if pose is not None else 0.0,
             raw_match=match,
             stable_seal=smoothed.key if stable else None,
             stable_confidence=smoothed.confidence if stable else 0.0,
@@ -284,12 +332,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     logger = SealEventLogger(None if args.no_log else args.log_file, console=not args.no_log)
-    smoother = GestureSmoother()
+    label_smoother = GestureSmoother()
+    pose_smoother = PoseSmoother()
+
+    detector = None
+    if args.roi_mode == "auto":
+        try:
+            detector = HandDetector(min_detection_confidence=args.hand_detect_confidence)
+        except Exception as exc:  # noqa: BLE001 - degrade to the centre zone
+            print(f"warning: MediaPipe hand detector unavailable ({exc}); using centre ROI", file=sys.stderr)
+            detector = None
+            args.roi_mode = "center"
+
     state = SimpleNamespace(
         mirror=not args.no_mirror,
         fullscreen=False,
         fps=0.0,
         last=time.perf_counter(),
+        last_roi=None,
+        no_hand_frames=0,
     )
 
     window = args.window_name
@@ -298,14 +359,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         if args.record:
-            record_seal(capture, backend, library, logger, args, window, state)
+            record_seal(capture, backend, detector, pose_smoother, library, logger, args, window, state)
         else:
-            run_live(capture, backend, library, logger, smoother, args, window, state)
+            run_live(capture, backend, detector, pose_smoother, library, logger, label_smoother, args, window, state)
     except KeyboardInterrupt:
         pass
     finally:
         capture.release()
         backend.close()
+        if detector is not None:
+            detector.close()
         logger.close()
         cv2.destroyAllWindows()
 

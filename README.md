@@ -270,27 +270,40 @@ python main2.py
 | `--threshold-scale 0.8` | stricter matching (fewer false positives) |
 | `--threshold-scale 1.2` | looser matching (fewer misses) |
 | `--roi-size 0.6` | tighter gesture zone: hands fill the crop, better accuracy |
+| `--roi-mode auto` | default — MediaPipe finds the hands and crops to them |
+| `--roi-mode center` | fixed central square (no MediaPipe) |
 | `--min-hand-score 0.1` | confidence gate that rejects hallucinated poses |
 | `--list` | show recorded seals, sample counts and thresholds |
 
 ### How matching works
 
-1. InterNet returns 42 joints + relative depth; they are remapped to the
+1. **Detection** — MediaPipe finds the hand(s) in the frame and the crop is
+   tightened to that region, so faces/backgrounds never reach the model and the
+   hands fill more of the input (much less jitter). If no hand is visible the
+   frame is skipped entirely.
+2. InterNet returns 42 joints + relative depth; they are remapped to the
    MediaPipe joint order used by v1 (`20` = wrist, `0-4` thumb, …).
-2. `pose_vector()` centres the pose on the wrist midpoint and divides by the
+3. **Smoothing** — each joint coordinate is filtered with a One-Euro filter
+   (adaptive low-pass), which removes the per-frame jitter InterNet produces
+   while still tracking fast movement without lag.
+4. `pose_vector()` centres the pose on the wrist midpoint and divides by the
    palm length → a **126-D descriptor** invariant to position and distance.
-3. Recording stores samples per seal; live frames use nearest-neighbour
+5. Recording stores samples per seal; live frames use nearest-neighbour
    distance against those samples.
-4. Each seal gets an automatic threshold from how consistent its samples were.
-5. A 7-frame majority vote + hold time debounce the events, logged to
+6. Each seal gets an automatic threshold from how consistent its samples were.
+7. A 7-frame majority vote + hold time debounce the events, logged to
    `logs/seal_events.csv` with a toast on screen.
 
 ### Notes and limits
 
 - Templates are **personal**: they learn your hands, camera and room. Re-record
   if you change any of those.
+- In `auto` mode the crop follows your hands via MediaPipe, and keeps the last
+  known hand region for ~30 frames when an interlocked seal briefly hides them —
+  while still never feeding the model a handless/face frame.
 - InterNet was trained on hand-centric crops — keep both hands large inside the
-  zone. If recognition feels noisy, tighten `--roi-size`.
+  zone. If recognition feels noisy, tighten `--roi-size` or switch to
+  `--roi-mode center`.
 - Occluded joints are inferred, not seen. A seal held *exactly* like the canon
   two-hand version is best-effort; recording your own version of the seal is the
   intended workflow.
@@ -365,13 +378,14 @@ python -m unittest discover -s tests -v
 ```
 
 ```text
-Ran 36 tests in 0.03s
+Ran 44 tests in 0.03s
 
 OK
 ```
 
-19 tests cover the v1 landmark rules; 17 cover v2 pose vectors, template
-matching and seal logging (no torch, camera or model needed).
+19 tests cover the v1 landmark rules; 25 cover v2 pose vectors, ROI geometry,
+temporal filtering, template matching and seal logging (no torch, camera or
+model needed).
 
 Regenerate the README preview without a webcam:
 

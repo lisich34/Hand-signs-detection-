@@ -16,6 +16,7 @@ mmcv-lite==2.1.0
 mmengine>=0.10
 torch
 torchvision
+mediapipe==0.10.35
 xtcocotools
 munkres
 terminaltables
