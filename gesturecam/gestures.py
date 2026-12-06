@@ -18,12 +18,14 @@ cues so it survives rotation and works with a single RGB camera:
   by the palm size.  An extended finger reaches roughly one palm-length away
   from its knuckle; a curled one collapses to a few centimetres.
 
-Classification rules
---------------------
-``OK``      thumb tip pinches the index tip and the other three fingers are up.
-``MIDDLE``  middle finger up while index / ring / pinky are folded.
-``FLAT``    all four fingers up (thumb is optional).
-anything else -> ``unknown``.
+Signs are declarative
+---------------------
+Every gesture is a :class:`Sign` entry in the ``SIGNS`` registry: which fingers
+must be extended / folded, whether the thumb must be out, and optional windows
+on derived features (``pinch``, ``spread``, ``index_middle_gap``).  Adding a
+new hand sign means appending one ``Sign(...)`` — there are no if/else chains
+to edit and no model to retrain.  The built-in set is a *hello* wave, the OK
+sign, the middle finger and four solo Naruto seals (serpent, bird, horse, rat).
 
 Landmark layout (MediaPipe hand model)::
 
@@ -39,7 +41,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field, replace
-from typing import Deque, Dict, Mapping, Optional
+from typing import Deque, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -57,25 +59,173 @@ PINKY_MCP, PINKY_PIP, PINKY_DIP, PINKY_TIP = 17, 18, 19, 20
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 
 # --------------------------------------------------------------------------- #
-# Gesture keys / presentation strings
+# Gesture registry — add a new sign by appending one ``Sign`` entry.
 # --------------------------------------------------------------------------- #
-FLAT = "flat"
-OK = "ok"
-MIDDLE = "middle"
 UNKNOWN = "unknown"
 
-GESTURE_KEYS = (FLAT, OK, MIDDLE)
+# Built-in keys, handy for imports/tests.
+HELLO = "hello"
+OK = "ok"
+SERPENT = "serpent"
+BIRD = "bird"
+HORSE = "horse"
+RAT = "rat"
+MIDDLE = "middle"
 
-GESTURE_LABELS = {
-    FLAT: "FLAT HAND",
-    OK: "OK SIGN",
-    MIDDLE: "MIDDLE FINGER",
-    UNKNOWN: "NO GESTURE",
-}
+
+@dataclass(frozen=True)
+class FeatureRange:
+    """Allowed window for a derived feature, expressed in palm units."""
+
+    name: str
+    low: float
+    high: float
+
+
+@dataclass(frozen=True)
+class Sign:
+    """Declarative description of one recognizable hand sign.
+
+    ``up`` / ``down`` list the fingers that must be extended / folded,
+    ``thumb`` optionally pins the thumb (``None`` = ignore it), and ``ranges``
+    constrain derived features such as ``pinch``, ``spread`` or
+    ``index_middle_gap``.  The first sign whose conditions all hold wins.
+    """
+
+    key: str
+    label: str
+    icon: str
+    description: str
+    up: Tuple[str, ...] = ()
+    down: Tuple[str, ...] = ()
+    thumb: Optional[bool] = None
+    ranges: Tuple[FeatureRange, ...] = ()
+
+    def match(
+        self,
+        analysis: "HandAnalysis",
+        extended: float,
+        folded: float,
+    ) -> Optional[float]:
+        """Return a confidence in [0, 1] when every condition holds, else None."""
+        quality: List[float] = []
+
+        for name in self.up:
+            score = analysis.fingers[name]
+            if score < extended:
+                return None
+            quality.append(_clamp01((score - extended) / (1.0 - extended)))
+
+        for name in self.down:
+            score = analysis.fingers[name]
+            if score > folded:
+                return None
+            quality.append(_clamp01((folded - score) / folded))
+
+        if self.thumb is not None:
+            score = analysis.fingers["thumb"]
+            if self.thumb:
+                if score < extended:
+                    return None
+                quality.append(_clamp01((score - extended) / (1.0 - extended)))
+            else:
+                if score > folded:
+                    return None
+                quality.append(_clamp01((folded - score) / folded))
+
+        for window in self.ranges:
+            value = analysis.feature(window.name)
+            if not window.low <= value <= window.high:
+                return None
+            centre = 0.5 * (window.low + window.high)
+            half = max(0.5 * (window.high - window.low), 1e-6)
+            quality.append(_clamp01(1.0 - 0.4 * abs(value - centre) / half))
+
+        if not quality:
+            return 0.5
+        # A clear match lands around 0.95-1.0; a borderline one around 0.55.
+        return 0.55 + 0.45 * (sum(quality) / len(quality))
+
+
+# Naruto note: the canon seals are performed with TWO interlocked hands.  A
+# single 21-landmark hand model cannot see through that occlusion, so each seal
+# below is a distinct "solo" one-hand interpretation that keeps the spirit and
+# is reliably trackable from a webcam.
+SIGNS: Tuple[Sign, ...] = (
+    # OK must be checked before HELLO: an OK sign also has four extended
+    # fingers, the pinch window is what makes it distinct.
+    Sign(
+        key=OK,
+        label="OK SIGN",
+        icon="👌",
+        description="thumb tip pinches the index tip, other three fingers up",
+        up=("middle", "ring", "pinky"),
+        ranges=(FeatureRange("pinch", 0.0, 0.42),),
+    ),
+    Sign(
+        key=HELLO,
+        label="HELLO",
+        icon="👋",
+        description="open palm facing the camera: all five fingers up and spread",
+        up=("index", "middle", "ring", "pinky"),
+        thumb=True,
+        ranges=(
+            FeatureRange("spread", 0.10, 0.70),
+            FeatureRange("pinch", 0.45, 2.00),
+        ),
+    ),
+    Sign(
+        key=SERPENT,
+        label="SERPENT",
+        icon="🐍",
+        description="index + middle together pointing up, ring + pinky folded",
+        up=("index", "middle"),
+        down=("ring", "pinky"),
+        ranges=(FeatureRange("index_middle_gap", 0.0, 0.28),),
+    ),
+    Sign(
+        key=BIRD,
+        label="BIRD",
+        icon="🐦",
+        description="index + pinky pointing up, middle + ring folded",
+        up=("index", "pinky"),
+        down=("middle", "ring"),
+    ),
+    Sign(
+        key=HORSE,
+        label="HORSE",
+        icon="🐴",
+        description="index finger alone, pointing up",
+        up=("index",),
+        down=("middle", "ring", "pinky"),
+    ),
+    Sign(
+        key=RAT,
+        label="RAT",
+        icon="🐭",
+        description="index + middle + ring up, pinky folded",
+        up=("index", "middle", "ring"),
+        down=("pinky",),
+    ),
+    Sign(
+        key=MIDDLE,
+        label="MIDDLE FINGER",
+        icon="🖕",
+        description="middle finger up, index + ring + pinky folded",
+        up=("middle",),
+        down=("index", "ring", "pinky"),
+    ),
+)
+
+GESTURE_KEYS: Tuple[str, ...] = tuple(sign.key for sign in SIGNS)
+
+GESTURE_LABELS: Dict[str, str] = {sign.key: sign.label for sign in SIGNS}
+GESTURE_LABELS[UNKNOWN] = "NO GESTURE"
 
 # Emoji are only used for the console / README — OpenCV's Hershey fonts are
 # ASCII-only, so the on-screen HUD sticks to ``GESTURE_LABELS``.
-GESTURE_ICONS = {FLAT: "✋", OK: "👌", MIDDLE: "🖕", UNKNOWN: "·"}
+GESTURE_ICONS: Dict[str, str] = {sign.key: sign.icon for sign in SIGNS}
+GESTURE_ICONS[UNKNOWN] = "·"
 
 # (mcp, pip, dip, tip) for the four non-thumb fingers.
 FINGER_JOINTS = {
@@ -111,7 +261,7 @@ def distance(a, b) -> float:
 
 
 def angle_cosine(a, b, c) -> float:
-    """Cosine of the angle at ``b`` between ``ba`` and ``bc`` (+1 = straight)."""
+    """Cosine of the angle at ``b`` between ``ba`` and ``bc`` (-1 = straight)."""
     first = np.asarray(a, dtype=np.float32) - np.asarray(b, dtype=np.float32)
     second = np.asarray(c, dtype=np.float32) - np.asarray(b, dtype=np.float32)
     norm = float(np.linalg.norm(first) * np.linalg.norm(second))
@@ -169,6 +319,17 @@ class HandAnalysis:
     fingers: Dict[str, float]  # extension score 0..1 per finger
     palm: float
     pinch: float  # thumb-tip <-> index-tip distance, in palm units
+    spread: float  # mean gap between adjacent fingertips, in palm units
+    index_middle_gap: float  # index-tip <-> middle-tip distance, in palm units
+
+    def feature(self, name: str) -> float:
+        """Look up a finger score or a derived feature by name."""
+        if name in self.fingers:
+            return self.fingers[name]
+        try:
+            return float(getattr(self, name))
+        except AttributeError as exc:  # pragma: no cover - developer error
+            raise ValueError(f"unknown feature {name!r}") from exc
 
 
 @dataclass(frozen=True)
@@ -201,18 +362,22 @@ def unknown_result(fingers: Optional[Mapping[str, float]] = None) -> GestureResu
 # Classifier
 # --------------------------------------------------------------------------- #
 class GestureRecognizer:
-    """Rule-based classifier for flat hand, OK sign and middle finger."""
+    """Matches hand geometry against a list of declarative :class:`Sign` rules.
+
+    Pass ``signs=...`` to run a custom set (e.g. your own sign) without
+    touching the built-in registry.
+    """
 
     def __init__(
         self,
         *,
-        pinch_threshold: float = 0.42,
         extended_threshold: float = 0.60,
         folded_threshold: float = 0.50,
+        signs: Sequence[Sign] = SIGNS,
     ) -> None:
-        self.pinch_threshold = pinch_threshold
         self.extended_threshold = extended_threshold
         self.folded_threshold = folded_threshold
+        self.signs = tuple(signs)
 
     # -- measurements ------------------------------------------------------ #
     def analyze(self, landmarks) -> HandAnalysis:
@@ -224,37 +389,34 @@ class GestureRecognizer:
             for name, joints in FINGER_JOINTS.items()
         }
         fingers["thumb"] = _thumb_score(points, palm)
-        pinch = distance(points[THUMB_TIP], points[INDEX_TIP]) / palm
 
-        return HandAnalysis(fingers=fingers, palm=palm, pinch=pinch)
+        pinch = distance(points[THUMB_TIP], points[INDEX_TIP]) / palm
+        index_middle_gap = distance(points[INDEX_TIP], points[MIDDLE_TIP]) / palm
+        spread = (
+            index_middle_gap
+            + distance(points[MIDDLE_TIP], points[RING_TIP]) / palm
+            + distance(points[RING_TIP], points[PINKY_TIP]) / palm
+        ) / 3.0
+
+        return HandAnalysis(
+            fingers=fingers,
+            palm=palm,
+            pinch=pinch,
+            spread=spread,
+            index_middle_gap=index_middle_gap,
+        )
 
     # -- classification ---------------------------------------------------- #
     def classify(self, landmarks) -> GestureResult:
         analysis = self.analyze(landmarks)
-        scores = analysis.fingers
-        extended = self.extended_threshold
-        folded = self.folded_threshold
+        for sign in self.signs:
+            confidence = sign.match(
+                analysis, self.extended_threshold, self.folded_threshold
+            )
+            if confidence is not None:
+                return GestureResult(sign.key, _clamp01(confidence), analysis.fingers)
 
-        # 1) OK sign — thumb and index pinch, other three fingers extended.
-        other_three = min(scores["middle"], scores["ring"], scores["pinky"])
-        if analysis.pinch <= self.pinch_threshold and other_three >= extended:
-            closeness = 1.0 - analysis.pinch / self.pinch_threshold
-            confidence = 0.45 + 0.35 * closeness + 0.20 * other_three
-            return GestureResult(OK, _clamp01(confidence), scores)
-
-        # 2) Middle finger — middle extended, the rest folded.
-        folded_others = max(scores["index"], scores["ring"], scores["pinky"])
-        if scores["middle"] >= extended and folded_others <= folded:
-            confidence = 0.55 * scores["middle"] + 0.45 * (1.0 - folded_others)
-            return GestureResult(MIDDLE, _clamp01(confidence), scores)
-
-        # 3) Flat / open hand — all four fingers extended.
-        four = (scores["index"], scores["middle"], scores["ring"], scores["pinky"])
-        if min(four) >= extended:
-            confidence = 0.80 * (sum(four) / 4.0) + 0.20 * scores["thumb"]
-            return GestureResult(FLAT, _clamp01(confidence), scores)
-
-        return unknown_result(scores)
+        return unknown_result(analysis.fingers)
 
 
 # --------------------------------------------------------------------------- #

@@ -29,7 +29,7 @@ CAPTURES_DIR = Path("captures")
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="gesturecam",
-        description="Real-time hand-gesture recognition (flat hand, OK sign, middle finger).",
+        description="Real-time hand-gesture recognition (hello, OK, Naruto seals, middle finger).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--camera", type=int, default=0, help="webcam index (/dev/videoN on Linux)")
@@ -79,7 +79,7 @@ def save_screenshot(frame) -> Path:
 def print_banner(args: argparse.Namespace) -> None:
     print("-" * 64)
     print(f" GestureCam {__version__}  ·  OpenCV + MediaPipe")
-    print(" gestures: ✋ flat hand    👌 OK sign    🖕 middle finger")
+    print(" gestures: 👋 hello · 👌 OK · 🐍 serpent · 🐦 bird · 🐴 horse · 🐭 rat · 🖕 middle")
     print(" keys: Q quit · M mirror · L logging · S screenshot · F fullscreen")
     if args.no_log:
         print(" logging: disabled (--no-log)")

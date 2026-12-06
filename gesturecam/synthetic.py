@@ -78,6 +78,7 @@ def make_hand(
     fingers: Optional[Mapping[str, float]] = None,
     *,
     thumb: str = "extended",
+    angles: Optional[Mapping[str, float]] = None,
     rotation: float = 0.0,
     scale: float = 200.0,
     center: Tuple[float, float] = (640.0, 520.0),
@@ -88,12 +89,15 @@ def make_hand(
         fingers: curl amount per finger name (``index``/``middle``/``ring``/
             ``pinky``), 0 = extended, 1 = folded. Missing fingers are straight.
         thumb: ``"extended"``, ``"ok"`` (tip on the index tip) or ``"folded"``.
+        angles: optional per-finger direction override in degrees (-90 = up),
+            e.g. ``{"index": -75}`` to tuck the index next to the middle one.
         rotation: rotation in degrees around the wrist.
         scale: pixels per palm unit.
         center: pixel position of the wrist.
     """
     curls = {name: 0.0 for name in FINGER_LAYOUT}
     curls.update(dict(fingers or {}))
+    overrides = dict(angles or {})
 
     points = np.zeros((21, 2), dtype=np.float32)
     points[0] = (0.0, 0.0)
@@ -102,7 +106,8 @@ def make_hand(
         mcp_index = layout["mcp"]
         base = np.array(MCP_POSITIONS[mcp_index], dtype=float)
         points[mcp_index] = base
-        pip, dip, tip = _chain(base, layout["angle"], layout["lengths"], curls[name])
+        angle = overrides.get(name, layout["angle"])
+        pip, dip, tip = _chain(base, angle, layout["lengths"], curls[name])
         points[mcp_index + 1] = pip
         points[mcp_index + 2] = dip
         points[mcp_index + 3] = tip
@@ -117,14 +122,44 @@ def make_hand(
     return (points @ rotation_matrix.T * scale + np.array(center, dtype=float)).astype(np.float32)
 
 
-def flat_hand(**kwargs) -> np.ndarray:
-    """All five fingers extended."""
+def hello_hand(**kwargs) -> np.ndarray:
+    """Open palm — all five fingers extended and spread."""
     return make_hand(thumb="extended", **kwargs)
 
 
 def ok_hand(**kwargs) -> np.ndarray:
     """Thumb and index pinch, other three fingers up."""
     return make_hand(thumb="ok", **kwargs)
+
+
+def serpent_hand(**kwargs) -> np.ndarray:
+    """Index + middle together pointing up, ring + pinky folded (solo serpent)."""
+    angles = {"index": -75.0, **kwargs.pop("angles", {})}
+    return make_hand(
+        {"ring": 1.0, "pinky": 1.0},
+        thumb="folded",
+        angles=angles,
+        **kwargs,
+    )
+
+
+def bird_hand(**kwargs) -> np.ndarray:
+    """Index + pinky up, middle + ring folded (solo bird)."""
+    return make_hand({"middle": 1.0, "ring": 1.0}, thumb="extended", **kwargs)
+
+
+def horse_hand(**kwargs) -> np.ndarray:
+    """Index finger alone, pointing up (solo horse)."""
+    return make_hand(
+        {"middle": 1.0, "ring": 1.0, "pinky": 1.0},
+        thumb="folded",
+        **kwargs,
+    )
+
+
+def rat_hand(**kwargs) -> np.ndarray:
+    """Index + middle + ring up, pinky folded (solo rat)."""
+    return make_hand({"pinky": 1.0}, thumb="extended", **kwargs)
 
 
 def middle_finger_hand(**kwargs) -> np.ndarray:

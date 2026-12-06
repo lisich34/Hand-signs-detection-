@@ -64,15 +64,13 @@ def make_background() -> np.ndarray:
     return np.clip(frame, 0, 255).astype(np.uint8)
 
 
-def main() -> int:
+def render(filename: str, hand_array, handedness: str = "Right") -> None:
+    """Draw one synthetic pose on a fake camera frame and save it to docs/."""
     recognizer = GestureRecognizer()
+    result = recognizer.classify(hand_array)
 
     frame = make_background()
-
-    hand_array = synthetic.flat_hand(rotation=10.0, scale=158.0, center=(690.0, 500.0))
-    result = recognizer.classify(hand_array)
-    hand = Hand(landmarks_px=hand_array, handedness="Right", score=0.98)
-
+    hand = Hand(landmarks_px=hand_array, handedness=handedness, score=0.98)
     overlay.draw_hand(frame, hand, result)
 
     overlay.draw_hud(
@@ -81,17 +79,32 @@ def main() -> int:
         hand_count=1,
         mirror=True,
         logging=True,
-        counts={"flat": 3, "ok": 1, "middle": 0},
+        counts={"hello": 3, "ok": 1, "serpent": 2},
         primary=result,
-        toast=overlay.Toast("FLAT HAND   |   right", overlay.GESTURE_COLORS["flat"], time.monotonic() + 30.0),
+        toast=overlay.Toast(
+            f"{result.label}   |   {handedness.lower()}",
+            overlay.GESTURE_COLORS.get(result.key, overlay.TEXT),
+            time.monotonic() + 30.0,
+        ),
         log_path="logs/gesture_events.csv",
     )
 
     out_dir = REPO_ROOT / "docs"
     out_dir.mkdir(exist_ok=True)
-    out_path = out_dir / "preview.png"
+    out_path = out_dir / filename
     cv2.imwrite(str(out_path), frame)
     print(f"wrote {out_path}  (gesture: {result.key}, confidence: {result.confidence:.0%})")
+
+
+def main() -> int:
+    render(
+        "preview.png",
+        synthetic.hello_hand(rotation=10.0, scale=158.0, center=(690.0, 500.0)),
+    )
+    render(
+        "preview_serpent.png",
+        synthetic.serpent_hand(rotation=4.0, scale=162.0, center=(700.0, 540.0)),
+    )
     return 0
 
 

@@ -9,7 +9,7 @@
 [![MediaPipe](https://img.shields.io/badge/MediaPipe-0.10.35-0097A7)](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-*Three gestures. One webcam. A neon skeleton overlay. Zero model training.*
+*Seven hand signs. One webcam. A neon skeleton overlay. Zero model training.*
 
 </div>
 
@@ -20,13 +20,22 @@
 ## ✨ What it does
 
 GestureCam opens your webcam, tracks both hands with MediaPipe's
-**HandLandmarker**, and recognizes three hand gestures in real time:
+**HandLandmarker**, and recognizes seven hand signs in real time — including
+four solo Naruto seals:
 
-| Gesture | Looks like | How it is detected |
-| :--- | :--- | :--- |
-| **✋ Flat hand** | open palm, all fingers up | all four fingers extended |
-| **👌 OK sign** | thumb + index form a circle | thumb tip pinches the index tip, other three fingers extended |
-| **🖕 Middle finger** | middle finger up, rest folded | middle finger extended while index / ring / pinky are curled |
+| Sign | Looks like | Extended | Folded | Extra check |
+| :--- | :--- | :--- | :--- | :--- |
+| **👋 Hello** | open palm facing the camera | index, middle, ring, pinky | — | thumb out, fingers spread |
+| **👌 OK** | thumb + index form a circle | middle, ring, pinky | — | thumb–index pinch |
+| **🐍 Serpent** | two fingers pressed together, pointing up | index, middle | ring, pinky | fingertips together |
+| **🐦 Bird** | index + pinky up like wings | index, pinky | middle, ring | — |
+| **🐴 Horse** | index alone, pointing up | index | middle, ring, pinky | — |
+| **🐭 Rat** | three fingers up, pinky folded | index, middle, ring | pinky | — |
+| **🖕 Middle finger** | middle up, everything else folded | middle | index, ring, pinky | — |
+
+> The four Naruto rows are **solo, one-hand interpretations** — the canon seals
+> are performed with two interlocked hands, which a single-hand landmark model
+> cannot see through. See [Adding your own sign](#adding-your-own-sign).
 
 Every detection is:
 
@@ -118,7 +127,7 @@ flowchart LR
     A["Webcam frame<br/>(BGR, mirrored)"] --> B["MediaPipe<br/>HandLandmarker"]
     B --> C["21 landmarks / hand<br/>(pixel coordinates)"]
     C --> D["Geometry<br/>finger extension scores"]
-    D --> E["Rule engine<br/>flat · OK · middle"]
+    D --> E["Declarative sign registry<br/>7 signatures"]
     E --> F["Majority-vote smoother<br/>7 frames, 4 votes"]
     F --> G["Neon HUD overlay"]
     F --> H["Debounced logger<br/>toast + CSV"]
@@ -147,16 +156,50 @@ score = 0.35 · straightness + 0.65 · reach
 Reach is weighted higher because a finger curled towards the camera can still
 look straight in 2-D.
 
-### 3. Gesture rules
+### 3. Declarative sign rules
+
+Every sign is one `Sign` entry in `gesturecam/gestures.py`. It lists which
+fingers must be **extended** (score ≥ `0.60`) or **folded** (≤ `0.50`), whether
+the thumb must be out, and optional windows over derived features — all
+expressed in palm units:
+
+- `pinch` — thumb tip ↔ index tip distance;
+- `spread` — mean gap between adjacent fingertips;
+- `index_middle_gap` — index tip ↔ middle tip distance.
+
+The recognizer walks the registry in order and returns the first match; a hand
+that matches nothing is `unknown`. `OK` is checked before `HELLO` because an OK
+sign also has four extended fingers — the pinch window is what separates them.
+
+#### Adding your own sign
+
+Append one entry to `SIGNS` (or pass `signs=[...]` to `GestureRecognizer`) —
+no if/else chains, no new model, no training:
 
 ```python
-OK      if pinch(thumb, index) <= 0.42 * palm and middle/ring/pinky extended
-MIDDLE  if middle >= 0.60 and max(index, ring, pinky) <= 0.50
-FLAT    if min(index, middle, ring, pinky) >= 0.60
+from gesturecam.gestures import FeatureRange, Sign
+
+PEACE = Sign(
+    key="peace",
+    label="PEACE",
+    icon="✌",
+    description="index + middle up and spread, ring + pinky folded",
+    up=("index", "middle"),
+    down=("ring", "pinky"),
+    ranges=(FeatureRange("index_middle_gap", 0.35, 1.20),),  # the V shape
+)
 ```
 
-Thresholds live in `GestureRecognizer` and can be tuned without touching the
-rest of the pipeline.
+Then add a colour in `overlay.GESTURE_COLORS` and, optionally, a synthetic
+preset in `synthetic.py` so the new sign is covered by the tests (see
+`test_custom_sign_can_be_added`).
+
+> **Naruto disclaimer** — canon hand seals use *two interlocked hands*, which a
+> 21-landmark single-hand model cannot track through the occlusion. Serpent,
+> bird, horse and rat here are distinct **solo** one-handed interpretations
+> chosen to be easy to hold in front of a webcam.
+
+![Solo serpent seal](docs/preview_serpent.png)
 
 ### 4. Smoothing and logging
 
@@ -182,10 +225,10 @@ gesturecam/
 │   ├── event_log.py         # debounced console + CSV logging
 │   └── synthetic.py         # generated hands for tests / previews
 ├── tests/
-│   └── test_gestures.py     # 17 unit tests, no camera required
+│   └── test_gestures.py     # 19 unit tests, no camera required
 ├── scripts/
 │   └── render_preview.py    # regenerates docs/preview.png
-├── docs/preview.png
+├── docs/                    # preview.png + preview_serpent.png
 ├── models/                  # hand_landmarker.task (downloaded on first run)
 ├── requirements.txt
 └── README.md
@@ -199,15 +242,15 @@ gesturecam/
 
 ```csv
 timestamp_iso,gesture,key,hand,confidence,held_seconds,session_count
-2026-12-06T20:41:03+01:00,FLAT HAND,flat,Right,0.932,0.31,1
-2026-12-06T20:41:17+01:00,OK SIGN,ok,Left,0.871,0.28,1
-2026-12-06T20:41:29+01:00,MIDDLE FINGER,middle,Right,0.964,0.35,2
+2026-12-06T20:41:03+01:00,HELLO,hello,Right,0.973,0.31,1
+2026-12-06T20:41:17+01:00,OK SIGN,ok,Left,0.938,0.28,1
+2026-12-06T20:41:29+01:00,SERPENT,serpent,Right,0.982,0.35,2
 ```
 
 Console output looks like:
 
 ```text
-[20:41:03] ✋  FLAT HAND      Right   93.2%  held  0.3s  total 1
+[20:41:03] 👋  HELLO          Right   97.3%  held  0.3s  total 1
 ```
 
 ---
@@ -223,7 +266,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```text
-Ran 17 tests in 0.01s
+Ran 19 tests in 0.01s
 
 OK
 ```
@@ -251,9 +294,9 @@ python scripts/render_preview.py
 
 ## 🗺️ Roadmap
 
-- [ ] More gestures: thumbs up/down, peace, pointing, rock-on
-- [ ] Two-hand gestures (e.g. heart, frame)
-- [ ] Config file for custom gesture rules
+- [ ] True two-hand seals (interlocked serpent / bird / horse / rat)
+- [ ] More signs: thumbs up/down, peace, rock-on, heart
+- [ ] YAML/JSON file for custom `Sign` rules (no code edits)
 - [ ] Optional gesture-triggered actions (media keys, OBS, HTTP webhook)
 - [ ] Web dashboard reading the CSV log
 
