@@ -15,6 +15,10 @@
 
 ![GestureCam preview](docs/preview.png)
 
+> **Branch note** — `main` holds the single-hand demo (v1). The experimental
+> [two-hand v2](#v2--two-hand-seals-with-mmpose) lives on
+> `feat/two-hand-mmpose` and uses MMPose InterNet for joint 3D hands.
+
 ---
 
 ## ✨ What it does
@@ -213,24 +217,119 @@ which then:
 
 ---
 
+## 🥷 v2 — two-hand seals with MMPose
+
+`main2.py` is a second pipeline for **real two-handed seals**. It uses
+[MMPose](https://github.com/open-mmlab/mmpose)'s **InterNet** model (trained on
+the InterHand2.6M *interacting hands* dataset), which regresses **42 joints in
+3D** — both hands together — from one RGB crop. That is exactly the regime of
+interlocked Naruto seals, where MediaPipe loses the occluded fingers.
+
+### Hardware
+
+| Device | Speed |
+| :--- | :--- |
+| Laptop RTX 4060 (tested) | ~35–60 ms/frame (~17–30 FPS) |
+| CPU fallback (`--device cpu`) | ~0.2–0.5 s/frame |
+
+The 190 MB checkpoint downloads automatically on first run into `models/`.
+
+### Setup
+
+```bash
+bash scripts/setup_v2.sh          # creates .venv-mmpose
+source .venv-mmpose/bin/activate  # or call .venv-mmpose/bin/python directly
+```
+
+Why a script: MMPose 1.3 needs `mmcv`, and **no prebuilt `mmcv` wheel exists for
+torch ≥ 2.6 / CUDA 13**. We install `mmcv-lite` (pure Python) and shim the few
+operators MMPose imports at load time (`twohand/compat.py`). Nothing is
+compiled, and if you do not have CUDA torch the script installs it first.
+
+### Record your own seals
+
+```bash
+python main2.py --record serpent
+python main2.py --record bird
+python main2.py --record horse
+python main2.py --record rat
+```
+
+Hold the seal with **both hands inside the green zone** for ~9 seconds. Repeat
+2–3 times per seal for a cleaner template. Everything is stored in
+`seal_templates/seals.npz`; recording a name again appends to that seal.
+
+### Live recognition
+
+```bash
+python main2.py
+```
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--threshold-scale 0.8` | stricter matching (fewer false positives) |
+| `--threshold-scale 1.2` | looser matching (fewer misses) |
+| `--roi-size 0.6` | tighter gesture zone: hands fill the crop, better accuracy |
+| `--min-hand-score 0.1` | confidence gate that rejects hallucinated poses |
+| `--list` | show recorded seals, sample counts and thresholds |
+
+### How matching works
+
+1. InterNet returns 42 joints + relative depth; they are remapped to the
+   MediaPipe joint order used by v1 (`20` = wrist, `0-4` thumb, …).
+2. `pose_vector()` centres the pose on the wrist midpoint and divides by the
+   palm length → a **126-D descriptor** invariant to position and distance.
+3. Recording stores samples per seal; live frames use nearest-neighbour
+   distance against those samples.
+4. Each seal gets an automatic threshold from how consistent its samples were.
+5. A 7-frame majority vote + hold time debounce the events, logged to
+   `logs/seal_events.csv` with a toast on screen.
+
+### Notes and limits
+
+- Templates are **personal**: they learn your hands, camera and room. Re-record
+  if you change any of those.
+- InterNet was trained on hand-centric crops — keep both hands large inside the
+  zone. If recognition feels noisy, tighten `--roi-size`.
+- Occluded joints are inferred, not seen. A seal held *exactly* like the canon
+  two-hand version is best-effort; recording your own version of the seal is the
+  intended workflow.
+- v1 and v2 coexist: `main.py` (MediaPipe) and `main2.py` (MMPose) are separate
+  entry points with separate environments.
+
+---
+
 ## 📁 Project layout
 
 ```text
 gesturecam/
-├── main.py                  # CLI entry point + camera loop
+├── main.py                  # v1 CLI: single-hand gestures (MediaPipe)
+├── main2.py                 # v2 CLI: two-hand seals (MMPose InterNet)
 ├── gesturecam/
 │   ├── hand_tracker.py      # MediaPipe HandLandmarker wrapper (+ model download)
 │   ├── gestures.py          # geometry, classifier, temporal smoother
 │   ├── overlay.py           # skeleton, HUD, badges, toasts
 │   ├── event_log.py         # debounced console + CSV logging
 │   └── synthetic.py         # generated hands for tests / previews
+├── twohand/
+│   ├── backend.py           # InterNet 3D backend + checkpoint download
+│   ├── compat.py            # torch/mmcv-lite/mmdet shims
+│   ├── features.py          # 126-D pose vectors + seal templates (kNN)
+│   ├── events.py            # debounced seal logging
+│   ├── overlay.py           # two-hand HUD + gesture-zone guide
+│   ├── capture.py           # camera/screenshot helpers
+│   ├── pose.py              # TwoHandPose dataclass
+│   └── configs/             # vendored MMPose InterNet config (Apache-2.0)
 ├── tests/
-│   └── test_gestures.py     # 19 unit tests, no camera required
+│   ├── test_gestures.py     # 19 v1 rule tests
+│   └── test_twohand.py      # 17 v2 feature/template/logger tests
 ├── scripts/
-│   └── render_preview.py    # regenerates docs/preview.png
+│   ├── render_preview.py    # regenerates docs/preview.png
+│   └── setup_v2.sh          # creates .venv-mmpose (mmcv-lite + MMPose)
 ├── docs/                    # preview.png + preview_serpent.png
-├── models/                  # hand_landmarker.task (downloaded on first run)
-├── requirements.txt
+├── models/                  # hand_landmarker.task / InterNet .pth (auto-download)
+├── requirements.txt         # v1
+├── requirements-v2.txt      # v2
 └── README.md
 ```
 
@@ -266,10 +365,13 @@ python -m unittest discover -s tests -v
 ```
 
 ```text
-Ran 19 tests in 0.01s
+Ran 36 tests in 0.03s
 
 OK
 ```
+
+19 tests cover the v1 landmark rules; 17 cover v2 pose vectors, template
+matching and seal logging (no torch, camera or model needed).
 
 Regenerate the README preview without a webcam:
 
@@ -294,7 +396,9 @@ python scripts/render_preview.py
 
 ## 🗺️ Roadmap
 
-- [ ] True two-hand seals (interlocked serpent / bird / horse / rat)
+- [x] Two-hand seal pipeline with joint 3D hands (MMPose InterNet, v2)
+- [x] Record-your-own-seal templates with automatic thresholds
+- [ ] Learned classifier on top of recorded samples (small MLP/GRU)
 - [ ] More signs: thumbs up/down, peace, rock-on, heart
 - [ ] YAML/JSON file for custom `Sign` rules (no code edits)
 - [ ] Optional gesture-triggered actions (media keys, OBS, HTTP webhook)
