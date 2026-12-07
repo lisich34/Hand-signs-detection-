@@ -1,5 +1,6 @@
 # Virtual environments
 .venv/
+.venv-mmpose/
 venv/
 env/
 
@@ -9,8 +10,18 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# Downloaded MediaPipe model (fetched automatically on first run)
-models/*.task
+# Downloaded models (fetched automatically on first run)
+models/
+
+# Recorded v2 seal templates (personal to your hands/camera)
+seal_templates/
+
+# Your own key choices (created on first run)
+keys.ini
+
+# Packaged app
+build/
+dist/
 
 # Runtime output
 logs/
@@ -21,3 +32,6 @@ captures/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Exported chats (private)
+chat_export/
