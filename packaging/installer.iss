@@ -1,6 +1,6 @@
 ; Inno Setup recipe: ISCC packaging\installer.iss   (after PyInstaller)
 ; Installs for the current user only, so no administrator password is needed.
-#define Version "0.6.0"
+#define Version "1.0.0"
 
 [Setup]
 AppId={{6F0C5B0E-6B0B-4E0A-9C55-3B1B7A4D2E61}

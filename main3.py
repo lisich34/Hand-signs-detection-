@@ -5,7 +5,8 @@
     python main3.py --mode seals    # only two-hand seals
     python main3.py --mode signs    # only regular signs
 
-Each sign can press a key of your choice: edit ``keys.ini`` (created on first run).
+Each sign can press a key or play a keyboard macro: edit ``keys.ini`` (created on
+first run).  Changes apply as soon as the file is saved.
 
 No recording and no training: a pretrained detector knows the twelve zodiac seals
 (plus the clap and mizunoe), and the v1 rules read hello, OK and middle finger.
@@ -38,6 +39,7 @@ from paircam.seals import JAPANESE, SEALS
 from paircam.signs import REGULAR_SIGNS, SignReader
 
 MODES = ("both", "seals", "signs")
+NOTICE_COLOR = (255, 220, 120)  # BGR, light blue: the keys file was reloaded
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -178,6 +180,9 @@ class Pipeline:
         if self.keys is not None:
             for name, pressed in self.keys.update(key for key, *_ in found):
                 print(f"{name} pressed {pressed}", flush=True)
+            if self.keys.notice:
+                self.toast = Toast(self.keys.notice, NOTICE_COLOR, time.monotonic() + 2.5)
+                self.keys.notice = None
             if best is not None and self.keys.enabled:
                 binding = self.keys.config.bindings.get(best[0])
         hud.draw_hud(

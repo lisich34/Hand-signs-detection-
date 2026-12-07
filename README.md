@@ -275,8 +275,56 @@ dragon = hold w
 ```
 
 `ok = space` presses once each time you make the sign; `hold` keeps the key down
-until you stop. Changes apply as soon as you save. The file lists every key name
-and has two timing settings: raise `delay` if keys go off by accident.
+until you stop. The file lists every key name and has two timing settings: raise
+`delay` if keys go off by accident.
+
+**No restart needed:** save `keys.ini` while GestureCam runs and the new keys and
+macros apply within half a second. The window shows *keys.ini reloaded*, or how
+many mistakes it found (the console says which lines). Only the camera number
+needs a restart.
+
+#### Macros
+
+A sign can also play a keyboard macro: several keys with pauses in between.
+Name it in a `[macros]` section, or write it straight into `[keys]`:
+
+```ini
+[macros]
+greet = enter, wait 0.1, type "gg wp", enter
+combo = q, wait 0.15, w, wait 0.15, e
+dash =
+    down shift
+    hold w 0.8
+    up shift
+
+[keys]
+ok = macro greet
+tiger = macro combo
+dragon = repeat dash
+hello = f, wait 1, f
+```
+
+`macro greet` plays once each time you make the sign, `repeat dash` plays again
+and again while you hold it, and `hello` shows a short macro written right in
+`[keys]`. Comments must be on their own line, starting with `#`.
+
+| Step | What it does |
+| :--- | :--- |
+| `q`, `ctrl+s` | press and let go, like a normal binding |
+| `wait 0.5` / `wait 200ms` | pause (up to 60 s) |
+| `hold w 1.5` | keep `w` down for 1.5 s |
+| `down shift` … `up shift` | keep a key down across several steps |
+| `type "gg wp"` | type text (plain US-keyboard characters) |
+
+Steps are separated by commas or written on indented lines; put text with commas
+in `"quotes"`, and use `comma` for the comma key. A macro plays on its own
+thread, so the camera never stutters, and finishes even if you drop the sign.
+`repeat` stops as soon as the sign goes away. Anything a macro still holds at
+the end is let go. `K` stops every running macro at once.
+
+`type` sends key *positions* like everything else, so on a Slovak, German or
+other non-US layout some characters come out differently (`y`/`z`, symbols).
+Switch the system to the US layout while typing, or use plain keys instead.
 
 - Keys go to whichever window is active, so click your game or player after
   starting GestureCam. `K` in the GestureCam window turns key presses off and on,
@@ -333,12 +381,14 @@ gesturecam/
 │   ├── seals.py             # the seals the detector knows
 │   ├── signs.py             # regular one-hand signs, blocked by seals
 │   ├── bindings.py          # keys.ini: which sign presses which key, and when
+│   ├── macros.py            # macro steps: parsing and playing them in the background
 │   ├── keyboard.py          # sends the key presses on Windows and Linux
 │   ├── hud.py               # seal box, ranking, badge
 │   └── events.py            # debounced console + CSV logging
 ├── tests/
 │   ├── test_gestures.py     # one-hand pipeline, no camera required
 │   ├── test_keys.py         # key presses, nothing is really pressed
+│   ├── test_macros.py       # macros, nothing is really pressed
 │   └── test_paircam.py      # two-hand pipeline, no camera or model required
 ├── packaging/               # Windows app: PyInstaller + Inno Setup recipes, icon
 ├── scripts/
@@ -381,7 +431,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```text
-Ran 50 tests in 2.14s
+Ran 67 tests in 1.92s
 
 OK
 ```
@@ -414,6 +464,7 @@ python scripts/render_preview.py
 - [ ] More signs: thumbs up/down, peace, rock-on, heart
 - [ ] YAML/JSON file for custom `Sign` rules (no code edits)
 - [x] Signs press keys of your choice (`keys.ini`)
+- [x] Keyboard macros with pauses, live-reloaded from `keys.ini`
 - [ ] More gesture-triggered actions (OBS, HTTP webhook)
 - [ ] Web dashboard reading the CSV log
 

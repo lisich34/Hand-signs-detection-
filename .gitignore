@@ -32,3 +32,6 @@ captures/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Exported chats (private)
+chat_export/
